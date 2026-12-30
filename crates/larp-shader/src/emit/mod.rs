@@ -2284,7 +2284,9 @@ fn emit_program(
     // served from LDS snapshots. Every other program is lowered as before.
     let mut l = lower::with_idle_lds_reads(by_hash::idle_lds_reads(c), || {
         lower::with_idle_raw_loads(by_hash::idle_raw_loads(c), || {
-            lower::with_snapshot_lane_reads(by_hash::snapshot_lane_reads(c), || lower::lower(&parts))
+            lower::with_snapshot_lane_reads(by_hash::snapshot_lane_reads(c), || {
+                lower::with_first_bits_of_nothing(by_hash::first_bits_of_nothing(c), || lower::lower(&parts))
+            })
         })
     })?;
     f16native::attempt(&l.dxil, std::mem::take(&mut l.f16_sites));

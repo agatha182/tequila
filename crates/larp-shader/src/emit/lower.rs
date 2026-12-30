@@ -4875,6 +4875,8 @@ thread_local! {
     static LOCAL_WAVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_idle_lds_reads`].
     static IDLE_LDS_READS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// See [`with_first_bits_of_nothing`].
+    static FIRST_BITS_OF_NOTHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_idle_raw_loads`].
     static IDLE_RAW_LOADS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_snapshot_lane_reads`].
@@ -4925,6 +4927,14 @@ pub(super) fn with_local_waves_any<R>(f: impl FnOnce() -> R) -> R {
 /// before.
 pub(super) fn with_idle_lds_reads<R>(on: bool, f: impl FnOnce() -> R) -> R {
     crate::with_translation_setting(&IDLE_LDS_READS, on, f)
+}
+
+/// Runs `f` with (`on`) the lowest set bit of a scalar that has none given as 0, where it is -1
+/// otherwise, as on the console: for a program that goes that many rounds without a look at the
+/// number first. For the programs [`super::by_hash::first_bits_of_nothing`] names (Darner
+/// 210767a8 by trustno1-coder, GPL-3.0-or-later), so that every other program is lowered as before.
+pub(super) fn with_first_bits_of_nothing<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    crate::with_translation_setting(&FIRST_BITS_OF_NOTHING, on, f)
 }
 
 /// Runs `f` with (`on`) the raw buffer loads of lanes outside EXEC kept inside their views:
@@ -12250,10 +12260,18 @@ impl<'a> Lower<'a> {
             "s_ff1_i32_b32" | "s_bcnt1_i32_b32" => {
                 // First set bit (-1 for zero, as DXIL's), or the bit count.
                 let a = src32(self, 0)?;
-                let op = if name == "s_ff1_i32_b32" { 32 } else { 31 };
-                let r = self
+                let first = name == "s_ff1_i32_b32";
+                let op = if first { 32 } else { 31 };
+                let mut r = self
                     .s
                     .op(c, "unaryBits.i32", Attr::ReadNone, self.s.t.i32, op, &[a]);
+                if first && FIRST_BITS_OF_NOTHING.get() {
+                    // (Of the answers, -1 and 0 to 31, the first alone has a sign: r & ~(r >> 31).)
+                    let (sign, ones) = (self.s.m.i32(31), self.s.m.i32(u32::MAX));
+                    let none = self.s.m.bin(c, Bin::AShr, r, sign);
+                    let some = self.s.m.bin(c, Bin::Xor, none, ones);
+                    r = self.s.m.bin(c, Bin::And, r, some);
+                }
                 (r, None)
             }
             "s_bfe_u32" | "s_bfe_i32" => {
