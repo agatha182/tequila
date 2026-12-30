@@ -778,6 +778,9 @@ functions of both kinds of contexts), `shaders/rays.hlsl`.
   none: the program has a path for it.
 * **Smaller copies.** A finished size is written into the engine's own buffer for it; nought there means "not yet, ask again". On NVIDIA cards an update
   neither carries the flag for this nor asks for a size: the driver may hang.
+  On NVIDIA under Wine a structure that takes updates keeps its full size: the engine reads that as the smaller one, and the copy is a clone. Updates of
+  shrunken copies could end in reads from addresses nothing was bound to (Xid 13, 109). `LARP_PC_RT_KEEP_WHOLE=0` shrinks them as before. The structures
+  line counts the copies kept whole, those there was no room for, and the updates of copies. After dekrom (larpcity/larp #4021) and lysergia25 (#6204); the older renderer has it too.
 * **Beside the graphics queue.** The builds of a graphics list wait for its end (`Recorder::build_apart`) and go to a compute queue of our own, in a list
   of their own (`Order::Beside`), while the graphics queue goes on with shadow maps and depth. Everything a build reads is put on the recorder's
   bench by the graphics list in front of it: unpacked triangles and corners, the cleaned list of instances, and copies of corners it could have read
