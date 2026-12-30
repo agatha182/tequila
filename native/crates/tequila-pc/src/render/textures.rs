@@ -266,6 +266,8 @@ pub(crate) struct InPlace {
     /// So many copies were made, and so many were left out.
     copies: AtomicU32,
     left: AtomicU32,
+    /// So many of the copies a list for the compute queue made, of what that queue wrote. (One of the graphics queue need not find it.)
+    of_compute: AtomicU32,
     /// What was written last was left out ([`GRAPHICS`] or [`COMPUTE`]: by which queue; 0: it was not).
     owed: AtomicU8,
     /// [`InPlace::NOT_YET`], [`InPlace::SHOWN`] or [`InPlace::GIVEN_UP`].
@@ -1176,7 +1178,7 @@ pub(crate) struct Textures {
     next: AtomicU32,
     /// Those with a place in the title's memory ([`Tex::in_place`]) that the frame's lists wrote so far.
     wrote: Mutex<Vec<Arc<Tex>>>,
-    /// Those somebody asked for after a copy on the compute queue was left out: whether a frame ended since, and how many copies there were.
+    /// Those somebody asked for after a copy on the compute queue was left out: whether a frame ended since, and how many copies that queue had made.
     late: Mutex<Vec<(Arc<Tex>, bool, u32)>>,
     /// Of how many the log heard ([`TOLD`]).
     told: AtomicU32,
@@ -1843,6 +1845,7 @@ impl Textures {
             name: Name::of(object),
             copies: AtomicU32::new(0),
             left: AtomicU32::new(0),
+            of_compute: AtomicU32::new(0),
             owed: AtomicU8::new(0),
             stage: AtomicU8::new(InPlace::NOT_YET),
             waited: AtomicU8::new(0),
@@ -2069,11 +2072,13 @@ impl Textures {
         std::mem::take(&mut *self.wrote.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// The rows of one of them are on their way to the title's memory.
-    pub(super) fn brought(&self, t: &Tex) {
-        if let Some(p) = &t.in_place
-            && p.copies.fetch_add(1, Relaxed) == 0
-        {
+    /// The rows of one of them are on their way to the title's memory, in a list for `queue`.
+    pub(super) fn brought(&self, t: &Tex, queue: u8) {
+        let Some(p) = &t.in_place else { return };
+        if queue == COMPUTE {
+            p.of_compute.fetch_add(1, Relaxed);
+        }
+        if p.copies.fetch_add(1, Relaxed) == 0 {
             self.tell(t, "the first copy", p);
         }
     }
@@ -2109,7 +2114,7 @@ impl Textures {
     /// this frame is through.
     pub(super) fn once_more(&self, t: &Arc<Tex>) {
         if let Some(p) = &t.in_place {
-            self.late.lock().unwrap_or_else(|e| e.into_inner()).push((t.clone(), false, p.copies.load(Relaxed)));
+            self.late.lock().unwrap_or_else(|e| e.into_inner()).push((t.clone(), false, p.of_compute.load(Relaxed)));
         }
     }
 
@@ -2117,7 +2122,7 @@ impl Textures {
         match p.owed.swap(0, SeqCst) {
             0 => {}
             // (A list of that queue may write it at the frame's end, and the copy is on the other one: see `Recorder::put_in_place`.)
-            COMPUTE => self.late.lock().unwrap_or_else(|e| e.into_inner()).push((t.clone(), false, p.copies.load(Relaxed))),
+            COMPUTE => self.late.lock().unwrap_or_else(|e| e.into_inner()).push((t.clone(), false, p.of_compute.load(Relaxed))),
             _ => self.wrote(vec![t.clone()]),
         }
     }
@@ -2125,9 +2130,10 @@ impl Textures {
     /// The frame's end: which of those that were written since the last one are copied now. The others are left out.
     pub(crate) fn choose(&self) {
         let mut due = Vec::new();
-        self.late.lock().unwrap_or_else(|e| e.into_inner()).retain_mut(|(t, ended, copies)| {
-            // (One that was written again since, by a list that knew of it, is there; one that was given up is nobody's.)
-            let still = t.in_place.as_ref().is_some_and(|p| !p.given_up() && p.copies.load(Relaxed) == *copies);
+        self.late.lock().unwrap_or_else(|e| e.into_inner()).retain_mut(|(t, ended, of_compute)| {
+            // (One that the compute queue wrote again since, with a list that knew of it, is there; one that was given up is nobody's. A copy on the
+            // graphics queue says nothing: it may have come before what the compute queue wrote.)
+            let still = t.in_place.as_ref().is_some_and(|p| !p.given_up() && p.of_compute.load(Relaxed) == *of_compute);
             if still && *ended {
                 due.push(t.clone());
             }

@@ -2626,6 +2626,26 @@ fn rows_whose_address_nobody_has_stay_with_the_card() {
     }
     release(object);
 
+    // Written on both queues in the frame in which somebody asks. The copy at that frame's end is on the graphics queue, and need not find what the
+    // compute queue wrote: that is looked for one frame later all the same.
+    for (i, order) in [[false, true], [true, false]].into_iter().enumerate() {
+        let place = own + ((7 + i as u64) << 16);
+        let (texture, object) = new(&mut d, place);
+        for n in 0..=UNASKED {
+            write(&mut d, texture, n, false);
+            frame(&mut d);
+        }
+        assert_eq!(found(place), UNASKED - 1);
+        write(&mut d, texture, 400, order[0]);
+        write(&mut d, texture, 401, order[1]);
+        ask(object);
+        assert!(frame(&mut d));
+        // (As if the compute queue's list had come behind that copy.)
+        put(place as usize, 400u32);
+        assert_eq!(([(); 2].map(|()| frame(&mut d)), found(place)), ([true, false], 401), "graphics and compute, compute {order:?}");
+        release(object);
+    }
+
     // Asked for before anything was drawn into it: the texture made later knows.
     let place = own + (4 << 16);
     let (texture, object) = new(&mut d, place);
